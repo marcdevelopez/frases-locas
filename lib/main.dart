@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   runApp(const FrasesLocasApp());
@@ -23,6 +25,33 @@ class FrasesLocasApp extends StatelessWidget {
   }
 }
 
+class BatchHistoryItem {
+  BatchHistoryItem({required this.createdAt, required this.phrases});
+
+  final DateTime createdAt;
+  final List<String> phrases;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'createdAt': createdAt.toIso8601String(),
+      'phrases': phrases,
+    };
+  }
+
+  factory BatchHistoryItem.fromJson(Map<String, dynamic> json) {
+    final String createdAtRaw = json['createdAt']?.toString() ?? '';
+    final dynamic phrasesRaw = json['phrases'];
+    final List<String> phrases = phrasesRaw is List
+        ? phrasesRaw.whereType<String>().toList()
+        : <String>[];
+
+    return BatchHistoryItem(
+      createdAt: DateTime.tryParse(createdAtRaw) ?? DateTime.now(),
+      phrases: phrases,
+    );
+  }
+}
+
 class FrasesLocasHomePage extends StatefulWidget {
   const FrasesLocasHomePage({super.key});
 
@@ -31,6 +60,9 @@ class FrasesLocasHomePage extends StatefulWidget {
 }
 
 class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
+  static const String _historyKey = 'frases_locas_history_v1';
+  static const int _maxHistoryItems = 20;
+
   final TextEditingController _namesController = TextEditingController();
   final TextEditingController _verbsController = TextEditingController();
   final TextEditingController _adverbsController = TextEditingController();
@@ -39,6 +71,14 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
   int _phraseCount = 3;
   List<String> _phrases = <String>[];
   int _currentPhraseIndex = 0;
+  List<BatchHistoryItem> _history = <BatchHistoryItem>[];
+  bool _historyLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
 
   @override
   void dispose() {
@@ -47,6 +87,97 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
     _adverbsController.dispose();
     _placesController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final String? raw = prefs.getString(_historyKey);
+
+    if (raw == null || raw.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _historyLoaded = true;
+      });
+      return;
+    }
+
+    try {
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        throw const FormatException('History must be a list.');
+      }
+
+      final List<BatchHistoryItem> parsed = <BatchHistoryItem>[];
+      for (final dynamic item in decoded) {
+        if (item is Map) {
+          final Map<String, dynamic> mapped = item.map(
+            (dynamic key, dynamic value) =>
+                MapEntry<String, dynamic>(key.toString(), value),
+          );
+          final BatchHistoryItem entry = BatchHistoryItem.fromJson(mapped);
+          if (entry.phrases.isNotEmpty) {
+            parsed.add(entry);
+          }
+        }
+      }
+
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _history = parsed;
+        _historyLoaded = true;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _history = <BatchHistoryItem>[];
+        _historyLoaded = true;
+      });
+    }
+  }
+
+  Future<void> _persistHistory() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final String payload = jsonEncode(
+      _history.map((BatchHistoryItem item) => item.toJson()).toList(),
+    );
+    await prefs.setString(_historyKey, payload);
+  }
+
+  Future<void> _clearHistory() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_historyKey);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _history = <BatchHistoryItem>[];
+    });
+  }
+
+  void _addBatchToHistory(List<String> generatedPhrases) {
+    final BatchHistoryItem item = BatchHistoryItem(
+      createdAt: DateTime.now(),
+      phrases: generatedPhrases,
+    );
+
+    final List<BatchHistoryItem> updated = <BatchHistoryItem>[
+      item,
+      ..._history,
+    ];
+    if (updated.length > _maxHistoryItems) {
+      updated.removeRange(_maxHistoryItems, updated.length);
+    }
+
+    setState(() {
+      _history = updated;
+    });
+    _persistHistory();
   }
 
   List<String> _tokenize(String raw) {
@@ -154,6 +285,7 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
       _phrases = generated;
       _currentPhraseIndex = 0;
     });
+    _addBatchToHistory(generated);
   }
 
   String _formatPhrase(
@@ -168,6 +300,26 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
       ' ',
     );
     return phrase[0].toUpperCase() + phrase.substring(1).trim();
+  }
+
+  String _formatDateTime(DateTime dateTime) {
+    final String day = dateTime.day.toString().padLeft(2, '0');
+    final String month = dateTime.month.toString().padLeft(2, '0');
+    final String year = dateTime.year.toString();
+    final String hour = dateTime.hour.toString().padLeft(2, '0');
+    final String minute = dateTime.minute.toString().padLeft(2, '0');
+    return '$day/$month/$year $hour:$minute';
+  }
+
+  void _restoreBatch(BatchHistoryItem item) {
+    setState(() {
+      _phrases = List<String>.from(item.phrases);
+      _currentPhraseIndex = 0;
+      _phraseCount = item.phrases.length;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Tanda cargada desde historial.')),
+    );
   }
 
   void _nextPhrase() {
@@ -200,6 +352,53 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
           border: const OutlineInputBorder(),
           labelText: title,
           helperText: helper,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHistorySection() {
+    if (!_historyLoaded) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Text(
+                  'Historial local',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                TextButton(
+                  onPressed: _history.isEmpty ? null : _clearHistory,
+                  child: const Text('Limpiar'),
+                ),
+              ],
+            ),
+            if (_history.isEmpty)
+              const Text('Todavia no hay tandas guardadas.')
+            else
+              ..._history.map((BatchHistoryItem item) {
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Tanda de ${item.phrases.length} frases'),
+                  subtitle: Text(_formatDateTime(item.createdAt)),
+                  trailing: TextButton(
+                    onPressed: () => _restoreBatch(item),
+                    child: const Text('Cargar'),
+                  ),
+                );
+              }),
+          ],
         ),
       ),
     );
@@ -297,6 +496,8 @@ class _FrasesLocasHomePageState extends State<FrasesLocasHomePage> {
                   label: const Text('Generar tanda'),
                 ),
               ),
+              const SizedBox(height: 16),
+              _buildHistorySection(),
               if (_phrases.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 24),
                 const Divider(),
