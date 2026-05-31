@@ -1,0 +1,10 @@
+flutter_launcher_icons:
+  android: "launcher_icon"
+  # Keep the app icon exactly as provided by the user.
+  image_path_android: "app-icon.png"
+  min_sdk_android: 21
+
+  # Use full icon (no transparent outer margins) so launcher tile is not tiny.
+  adaptive_icon_background: "#5f11d1"
+  adaptive_icon_foreground: "app-icon.png"
+  adaptive_icon_foreground_inset: 2
